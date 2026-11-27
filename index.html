@@ -128,13 +128,13 @@
                 </p>
 
                 <div class="bg-slate-50 rounded-2xl p-3.5 mb-4 border border-slate-200/80 space-y-2 text-xs text-slate-700">
-                    <p><strong>• Botão "Consultar Bot Telegram":</strong> Nas abas <em>Tiago, Alana, William e Viviane</em>, cole vários seriais no campo lateral e consulte o cliente de todos em fila.</p>
+                    <p><strong>• Botão "Consultar Bot Telegram":</strong> Nas abas <em>Tiago, Alana, William e Viviane</em>, cole vários seriais no campo lateral e consulte o cliente e o ICCID de todos em fila.</p>
                     <p><strong>• Copiar para Excel/Sheets:</strong> Exporte o retorno do bot pronto em colunas com 1 clique.</p>
                     <p><strong>• Tela fixa e rolagem interna:</strong> O topo, as abas e o painel lateral agora ficam sempre visíveis — apenas a lista de cards rola internamente, evitando que a página cresça sem fim.</p>
                 </div>
 
                 <div class="bg-amber-50 border border-amber-200 rounded-2xl p-3 mb-5 text-[11px] text-amber-800">
-                    <strong>Requisitos do Bot:</strong> Ter o script <em>Ponte PCP &lt;-&gt; Telegram</em> ativo no Tampermonkey e manter a aba do <strong>Telegram Web (/a/)</strong> aberta no navegador.
+                    <strong>Requisitos do Bot:</strong> Ter o script <em>Ponte PCP &lt;-&gt; Telegram</em> ativo no Tampermonkey e manter a aba do <strong>Telegram Web</strong> aberta no navegador.
                 </div>
 
                 <button
@@ -170,7 +170,8 @@
                         <thead>
                             <tr class="bg-slate-50 text-slate-500 uppercase text-[10px] font-black">
                                 <th class="p-2.5 border-b border-slate-200">Serial</th>
-                                <th class="p-2.5 border-b border-slate-200">Cliente / Retorno</th>
+                                <th class="p-2.5 border-b border-slate-200">Cliente</th>
+                                <th class="p-2.5 border-b border-slate-200">ICCID</th>
                                 <th class="p-2.5 border-b border-slate-200 w-24 text-center">Status</th>
                             </tr>
                         </thead>
@@ -448,6 +449,28 @@
             document.getElementById('telegram-modal-overlay').style.display = 'none';
         }
 
+        // Extrai apenas o Cliente e o ICCID (se houver), ignorando Access-number
+        function extrairDadosRetornoBot(texto) {
+            const bruto = String(texto || "").trim();
+
+            const iccidMatch = bruto.match(/iccid\s*:\s*([0-9]{10,25}[0-9A-Za-z]*)/i);
+            const iccid = iccidMatch ? iccidMatch[1].trim() : "";
+
+            const clienteMatch = bruto.match(/associated with customer\s+(.+?)(?=\.?\s*(?:iccid\s*:|access-number\s*:)|\.?\s*$)/is);
+            if (clienteMatch) {
+                const cliente = clienteMatch[1].replace(/\.+$/, "").trim();
+                return { cliente, iccid };
+            }
+
+            const retornoLimpo = bruto
+                .replace(/\.?\s*iccid\s*:\s*[^\s.]+\.?/gi, "")
+                .replace(/\.?\s*access-number\s*:\s*[^\s.]+\.?/gi, "")
+                .replace(/\.+$/, "")
+                .trim();
+
+            return { cliente: retornoLimpo || bruto, iccid };
+        }
+
         function consultarUmSerialTelegram(serial) {
             return new Promise((resolve) => {
                 let finalizado = false;
@@ -463,12 +486,13 @@
                 window.addEventListener("message", onMessage);
                 window.postMessage({ type: "PCP_PEDIR_TELEGRAM", serial: serial }, "*");
 
+                // Limite de 32s (2s acima do limite de 30s do Tampermonkey)
                 setTimeout(() => {
                     if (!finalizado) {
                         window.removeEventListener("message", onMessage);
-                        resolve({ serial, erro: "Sem resposta (verifique o Tampermonkey e a aba do Telegram)." });
+                        resolve({ serial, erro: "Sem resposta em 30s (verifique o Tampermonkey e a aba do Telegram)." });
                     }
-                }, 12000);
+                }, 32000);
             });
         }
 
@@ -507,6 +531,7 @@
                 tr.innerHTML = `
                     <td class="p-2.5 font-mono font-bold text-slate-800">${serial}</td>
                     <td class="p-2.5 text-slate-400" id="tg-res-${serial}">Aguardando na fila...</td>
+                    <td class="p-2.5 font-mono text-slate-300" id="tg-iccid-${serial}">-</td>
                     <td class="p-2.5 text-center" id="tg-st-${serial}">
                         <span class="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 font-bold text-[10px]">Fila</span>
                     </td>
@@ -521,10 +546,13 @@
                 statusEl.textContent = `Consultando ${i + 1} de ${seriais.length}...`;
 
                 const resEl = document.getElementById(`tg-res-${serial}`);
+                const iccidEl = document.getElementById(`tg-iccid-${serial}`);
                 const stEl = document.getElementById(`tg-st-${serial}`);
 
                 resEl.textContent = "Consultando no Telegram...";
                 resEl.className = "p-2.5 text-sky-600 italic";
+                iccidEl.textContent = "-";
+                iccidEl.className = "p-2.5 font-mono text-slate-300";
                 stEl.innerHTML = `<span class="px-2 py-0.5 rounded-md bg-sky-100 text-sky-700 font-bold text-[10px]">...</span>`;
 
                 const resp = await consultarUmSerialTelegram(serial);
@@ -532,16 +560,26 @@
                 if (resp.erro) {
                     resEl.textContent = resp.erro;
                     resEl.className = "p-2.5 text-red-600 font-medium";
+                    iccidEl.textContent = "-";
+                    iccidEl.className = "p-2.5 font-mono text-slate-300";
                     stEl.innerHTML = `<span class="px-2 py-0.5 rounded-md bg-red-100 text-red-700 font-bold text-[10px]">Erro</span>`;
-                    resultadosTelegramLote.push({ serial, retorno: resp.erro });
+                    resultadosTelegramLote.push({ serial, cliente: resp.erro, iccid: "" });
                 } else {
-                    const match = resp.resultado.match(/associated with customer\s+(.+)/i);
-                    const clienteLimpo = match ? match[1].trim() : resp.resultado;
+                    const { cliente, iccid } = extrairDadosRetornoBot(resp.resultado);
 
-                    resEl.textContent = clienteLimpo;
+                    resEl.textContent = cliente;
                     resEl.className = "p-2.5 text-slate-800 font-bold";
+
+                    if (iccid) {
+                        iccidEl.textContent = iccid;
+                        iccidEl.className = "p-2.5 font-mono text-slate-700 font-semibold";
+                    } else {
+                        iccidEl.textContent = "-";
+                        iccidEl.className = "p-2.5 font-mono text-slate-300";
+                    }
+
                     stEl.innerHTML = `<span class="px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-700 font-bold text-[10px]">OK</span>`;
-                    resultadosTelegramLote.push({ serial, retorno: clienteLimpo });
+                    resultadosTelegramLote.push({ serial, cliente, iccid });
                 }
 
                 if (i < seriais.length - 1) {
@@ -560,8 +598,11 @@
                 alert("Nenhum resultado para copiar.");
                 return;
             }
+            const temAlgumIccid = resultadosTelegramLote.some(item => item.iccid);
             const textoTSV = resultadosTelegramLote
-                .map(item => `${item.serial}\t${item.retorno}`)
+                .map(item => temAlgumIccid
+                    ? `${item.serial}\t${item.cliente}\t${item.iccid}`
+                    : `${item.serial}\t${item.cliente}`)
                 .join("\n");
 
             navigator.clipboard.writeText(textoTSV).then(() => {
